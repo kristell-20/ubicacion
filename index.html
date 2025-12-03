@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visor de Ubicaciones</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/leaflet.css"/>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: Arial, sans-serif;
+            background: linear-gradient(135deg, #ffc0cb 0%, #ffb6c1 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 15px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+        }
+        .header {
+            background: linear-gradient(135deg, #ffc0cb 0%, #ffb6c1 100%);
+            color: #000000;
+            padding: 30px;
+            text-align: center;
+            border-radius: 15px 15px 0 0;
+        }
+        .upload-section { padding: 40px; text-align: center; }
+        .upload-area {
+            border: 3px dashed #ffb6c1;
+            border-radius: 10px;
+            padding: 40px;
+            background: #fff0f5;
+            cursor: pointer;
+        }
+        input[type="file"] { display: none; }
+        .btn {
+            background: #ffb6c1;
+            color: #000000;
+            border: none;
+            padding: 12px 30px;
+            border-radius: 25px;
+            cursor: pointer;
+            font-size: 16px;
+            margin-top: 15px;
+        }
+        .results { padding: 40px; display: none; }
+        .results.active { display: block; }
+        #mapContainer { 
+            width: 100%; 
+            height: 85vh; 
+            min-height: 750px;
+            border-radius: 10px; 
+            margin-bottom: 30px; 
+            display: none;
+            position: relative;
+        }
+        #mapContainer.visible { display: block; }
+        #map { width: 100%; height: 100%; border-radius: 10px; }
+        .map-placeholder {
+            width: 100%;
+            height: 500px;
+            border-radius: 10px;
+            margin-bottom: 30px;
+            background: #fff0f5;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            border: 3px dashed #ffb6c1;
+        }
+        .location-card {
+            background: #fff0f5;
+            border-left: 4px solid #ffb6c1;
+            padding: 20px;
+            margin-bottom: 15px;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+        .location-card:hover { transform: translateX(5px); border-color: #ffc0cb; }
+        .location-card.selected { background: #ffe4e1; }
+        .map-btn {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            z-index: 1000;
+            background: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 8px;
+            cursor: pointer;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+            font-weight: bold;
+        }
+        .success { background: #e8f5e9; padding: 15px; border-radius: 8px; color: #2e7d32; margin-top: 20px; }
+        .error { background: #fee; padding: 15px; border-radius: 8px; color: #c33; margin-top: 20px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>📍Ubicaciones</h1>
+        </div>
+        <div class="upload-section">
+            <div class="upload-area" onclick="document.getElementById('fileInput').click()">
+                <div style="font-size: 50px; margin-bottom: 15px;">📂</div>
+                <h3>Haz clic para seleccionar archivo Excel</h3>
+                <input type="file" id="fileInput" accept=".xlsx,.xls">
+            </div>
+            <div id="message"></div>
+        </div>
+        <div class="results" id="results">
+            <h2 style="margin-bottom: 20px; color: #ffb6c1;">🗺️ Mapa </h2>
+            <div class="map-placeholder" id="mapPlaceholder">
+                <h3 style="color: #ffb6c1;">👆 Selecciona una ubicación</h3>
+                <p>Haz clic en cualquier tarjeta para ver el mapa</p>
+            </div>
+            <div id="mapContainer">
+                <button class="map-btn" id="openGoogleMaps">🗺️ Abrir en Google Maps</button>
+                <div id="map"></div>
+            </div>
+            <h2 style="margin-bottom: 20px; color: #ffb6c1;">📌 Ubicaciones</h2>
+            <div id="locationList"></div>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/leaflet.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script>
+        setTimeout(function() {
+            if (typeof L === 'undefined') {
+                alert('Error: No se pudo cargar el mapa. Recarga la página (F5).');
+                return;
+            }
+
+            let miMapa = null;
+            let ubicacionActual = null;
+            
+            document.getElementById('fileInput').onchange = function(e) {
+                const archivo = e.target.files[0];
+                if (!archivo) return;
+                
+                if (!archivo.name.match(/\.(xlsx|xls)$/)) {
+                    document.getElementById('message').innerHTML = '<div class="error">Archivo debe ser Excel</div>';
+                    return;
+                }
+                
+                const lector = new FileReader();
+                lector.onload = function(evt) {
+                    try {
+                        const datos = new Uint8Array(evt.target.result);
+                        const libro = XLSX.read(datos, { type: 'array' });
+                        const hoja = libro.Sheets[libro.SheetNames[0]];
+                        const json = XLSX.utils.sheet_to_json(hoja);
+                        
+                        if (json.length === 0) {
+                            document.getElementById('message').innerHTML = '<div class="error">Archivo vacío</div>';
+                            return;
+                        }
+                        
+                        mostrarUbicaciones(json);
+                    } catch (error) {
+                        document.getElementById('message').innerHTML = '<div class="error">Error: ' + error.message + '</div>';
+                    }
+                };
+                lector.readAsArrayBuffer(archivo);
+            };
+            
+            document.getElementById('openGoogleMaps').onclick = function() {
+                if (ubicacionActual) {
+                    window.open('https://www.google.com/maps?q=' + ubicacionActual.lat + ',' + ubicacionActual.lng, '_blank');
+                }
+            };
+            
+            function mostrarUbicaciones(datos) {
+                const lista = document.getElementById('locationList');
+                lista.innerHTML = '';
+                
+                if (miMapa) {
+                    miMapa.remove();
+                    miMapa = null;
+                }
+                
+                document.getElementById('mapContainer').classList.remove('visible');
+                document.getElementById('mapPlaceholder').style.display = 'flex';
+                
+                let contador = 0;
+                datos.forEach(function(fila) {
+                    const desc = fila.descripcion || fila.Descripcion || fila.DESCRIPCION || '';
+                    const coord = fila.coordenadas || fila.Coordenadas || fila.COORDENADAS || '';
+                    
+                    if (desc && coord) {
+                        const partes = coord.toString().replace(/\s/g, '').split(',');
+                        if (partes.length === 2) {
+                            const lat = parseFloat(partes[0]);
+                            const lng = parseFloat(partes[1]);
+                            
+                            if (!isNaN(lat) && !isNaN(lng)) {
+                                const tarjeta = document.createElement('div');
+                                tarjeta.className = 'location-card';
+                                tarjeta.innerHTML = '<h3>' + desc + '</h3><p>📍 ' + coord + '</p>';
+                                
+                                const ubicacion = { descripcion: desc, lat: lat, lng: lng, num: contador + 1 };
+                                
+                                tarjeta.onclick = function() {
+                                    mostrarEnMapa(ubicacion);
+                                    document.querySelectorAll('.location-card').forEach(function(c) {
+                                        c.classList.remove('selected');
+                                    });
+                                    tarjeta.classList.add('selected');
+                                };
+                                
+                                lista.appendChild(tarjeta);
+                                contador++;
+                            }
+                        }
+                    }
+                });
+                
+                if (contador > 0) {
+                    document.getElementById('results').classList.add('active');
+                    document.getElementById('message').innerHTML = '<div class="success">✅ ' + contador + ' ubicaciones encontradas</div>';
+                } else {
+                    document.getElementById('message').innerHTML = '<div class="error">No se encontraron coordenadas válidas</div>';
+                }
+            }
+            
+            function mostrarEnMapa(ubicacion) {
+                ubicacionActual = ubicacion;
+                document.getElementById('mapPlaceholder').style.display = 'none';
+                document.getElementById('mapContainer').classList.add('visible');
+                
+                setTimeout(function() {
+                    if (!miMapa) {
+                        miMapa = L.map('map').setView([ubicacion.lat, ubicacion.lng], 17);
+                        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                            maxZoom: 19
+                        }).addTo(miMapa);
+                    } else {
+                        miMapa.eachLayer(function(capa) {
+                            if (capa instanceof L.Marker) {
+                                miMapa.removeLayer(capa);
+                            }
+                        });
+                        miMapa.setView([ubicacion.lat, ubicacion.lng], 17);
+                    }
+                    
+                    const icono = L.divIcon({
+                        className: '',
+                        html: '<div style="background:#ffb6c1;width:35px;height:35px;border-radius:50%;border:3px solid white;box-shadow:0 2px 8px rgba(0,0,0,0.4);display:flex;align-items:center;justify-content:center;color:#000000;font-weight:bold;font-size:16px;">' + ubicacion.num + '</div>',
+                        iconSize: [35, 35]
+                    });
+                    
+                    L.marker([ubicacion.lat, ubicacion.lng], { icon: icono })
+                        .bindPopup('<strong>' + ubicacion.descripcion + '</strong><br>📍 ' + ubicacion.lat + ', ' + ubicacion.lng)
+                        .addTo(miMapa)
+                        .openPopup();
+                    
+                    setTimeout(function() {
+                        miMapa.invalidateSize();
+                    }, 100);
+                }, 200);
+            }
+        }, 500);
+    </script>
+</body>
+</html>
